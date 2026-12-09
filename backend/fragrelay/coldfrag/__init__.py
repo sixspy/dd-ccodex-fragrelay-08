@@ -1,0 +1,1 @@
+"""Residual fragment cold storage."""

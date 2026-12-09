@@ -1,0 +1,11 @@
+{
+  "session_key": "MSG-SEED-001",
+  "gateway_code": "GW-NORTH-01",
+  "version_tag": "mesh-burst-v3",
+  "chunks": [
+    "【应急报文】城北网格失联节点回传：",
+    "河道水位继续上涨，",
+    "请派送三组便携中继；",
+    "完毕。"
+  ]
+}

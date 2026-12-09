@@ -1,0 +1,5 @@
+[
+  {"gateway_code": "GW-NORTH-01", "sample_ms": 42.5, "note": "清晨空口良好"},
+  {"gateway_code": "GW-RIVER-02", "sample_ms": 98.0, "note": "河谷多径"},
+  {"gateway_code": "GW-HILL-03", "sample_ms": 156.0, "note": "越阈样本"}
+]

@@ -1,0 +1,16 @@
+[
+  {
+    "version_tag": "mesh-burst-v3",
+    "checksum_algo": "sha256-seq-payload",
+    "max_payload_bytes": 4096,
+    "seq_wrap": 65536,
+    "is_promotable": 1
+  },
+  {
+    "version_tag": "mesh-burst-lab",
+    "checksum_algo": "sha256-seq-payload",
+    "max_payload_bytes": 512,
+    "seq_wrap": 1024,
+    "is_promotable": 0
+  }
+]

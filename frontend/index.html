@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FragRelay · 应急 Mesh 分片网关</title>
+  <link rel="stylesheet" href="/assets/styles.css" />
+  <script src="/assets/vendor/vue.global.prod.js"></script>
+</head>
+<body>
+  <noscript><p style="color:#e8eef7;padding:2rem">请启用脚本后刷新。</p></noscript>
+  <div id="app">
+    <p class="boot-fallback" style="color:#8b9bb4;padding:2rem;font-family:sans-serif">FragRelay 控制台加载中…</p>
+  </div>
+  <script src="/assets/app.js"></script>
+  <script>
+    if (typeof Vue === 'undefined') {
+      var el = document.getElementById('app');
+      if (el) el.innerHTML = '<p style="color:#e85d75;padding:2rem">本地 Vue 未加载，请刷新或检查 /assets/vendor/vue.global.prod.js</p>';
+    }
+  </script>
+</body>
+</html>

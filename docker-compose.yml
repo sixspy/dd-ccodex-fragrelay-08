@@ -1,0 +1,12 @@
+services:
+  fragrelay:
+    build: .
+    ports:
+      - "15018:15011"
+    environment:
+      FRAGRELAY_DB: /app/data/fragrelay.sqlite
+    volumes:
+      - fragrelay_data:/app/data
+
+volumes:
+  fragrelay_data:

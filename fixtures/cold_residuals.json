@@ -1,0 +1,9 @@
+[
+  {
+    "session_key": "MSG-STALE-88",
+    "seq_no": 2,
+    "gateway_code": "GW-RIVER-02",
+    "payload_b64": "5bG95ZC05Y2f5a6J",
+    "reason": "突发窗超时残片"
+  }
+]

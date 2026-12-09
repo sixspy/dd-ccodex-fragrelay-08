@@ -1,0 +1,5 @@
+[
+  {"gateway_code": "GW-NORTH-01", "callsign": "北风中继", "sector": "城北应急带", "air_mac": "A0:11:22:33:44:01"},
+  {"gateway_code": "GW-RIVER-02", "callsign": "江河补丁", "sector": "滨河低洼网格", "air_mac": "A0:11:22:33:44:02"},
+  {"gateway_code": "GW-HILL-03", "callsign": "岭脊号手", "sector": "西山防火带", "air_mac": "A0:11:22:33:44:03"}
+]
