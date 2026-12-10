@@ -31,6 +31,8 @@ class BurstIngestBody(BaseModel):
     checksum_hex: str
     gateway_code: str
     version_tag: str
+    checksum_span_start: int | None = None
+    checksum_span_len: int | None = None
 
 
 class ColdStoreBody(BaseModel):
@@ -39,6 +41,14 @@ class ColdStoreBody(BaseModel):
     payload_b64: str
     gateway_code: str
     reason: str = "manual_residual"
+    draft: bool = False
+
+
+class ColdCorrectBody(BaseModel):
+    payload_b64: str
+    checksum_hex: str
+    version_tag: str = "mesh-burst-v3"
+    gateway_code: str | None = None
 
 
 class LatencyBody(BaseModel):
@@ -106,9 +116,22 @@ def recent_fragments(authorization: str | None = Header(default=None)) -> list[d
 def preview_session(session_key: str, authorization: str | None = Header(default=None)) -> dict[str, Any]:
     auth.require_mesh_operator(_token(authorization))
     try:
-        return fragment.export_session_fragments(session_key)
+        return fragment.preview_session_detail(session_key)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/preview/{session_key}/consistency")
+def preview_consistency(session_key: str, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    auth.require_mesh_operator(_token(authorization))
+    from backend.fragrelay import db
+    from backend.fragrelay.burst import checksum_span
+
+    with db.transaction() as conn:
+        sess = db.fetch_one(conn, "SELECT id FROM burst_sessions WHERE session_key=?", (session_key,))
+        if not sess:
+            raise HTTPException(status_code=404, detail="会话不存在")
+        return checksum_span.session_consistency(conn, int(sess["id"]))
 
 
 @router.get("/bitmap/board")
@@ -136,8 +159,48 @@ def cold_list(authorization: str | None = Header(default=None)) -> dict[str, Any
 def cold_store_api(body: ColdStoreBody, authorization: str | None = Header(default=None)) -> dict[str, Any]:
     auth.require_mesh_operator(_token(authorization))
     return cold_store.store_residual(
-        body.session_key, body.seq_no, body.payload_b64, body.gateway_code, body.reason
+        body.session_key,
+        body.seq_no,
+        body.payload_b64,
+        body.gateway_code,
+        body.reason,
+        draft=body.draft,
     )
+
+
+@router.get("/cold/drafts")
+def cold_drafts(
+    session_key: str | None = None, authorization: str | None = Header(default=None)
+) -> dict[str, Any]:
+    auth.require_mesh_operator(_token(authorization))
+    return {"items": cold_store.list_drafts(session_key)}
+
+
+@router.post("/cold/correct/{cold_id}")
+def cold_correct(
+    cold_id: int,
+    body: ColdCorrectBody,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Confirm a correction for a quarantined draft, then ingest once.
+
+    The quarantined draft itself is never promoted: only the corrected payload
+    with a boundary-aligned checksum enters the burst session.
+    """
+    auth.require_mesh_operator(_token(authorization))
+    from backend.fragrelay.relay import corrections
+
+    try:
+        return corrections.correct_draft(
+            cold_id,
+            body.payload_b64,
+            body.checksum_hex,
+            version_tag=body.version_tag,
+            gateway_code=body.gateway_code,
+        )
+    except ValueError as exc:
+        status_code = 409 if "二次入账" in str(exc) else 400
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
 
 
 @router.get("/airperf/board")

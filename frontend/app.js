@@ -398,9 +398,13 @@ createApp({
     const bitmapBoard = ref([]);
     const formalList = ref([]);
     const coldData = ref({ items: [], summary: {} });
+    const coldDrafts = ref([]);
     const airRows = ref([]);
     const previewKey = ref('MSG-SEED-001');
     const previewData = ref(null);
+    const cut08Result = ref(null);
+    const cut08Session = ref('MSG-CUT08-DEMO');
+    const cut08Busy = ref(false);
 
     const burstForm = ref({
       session_key: 'MSG-LIVE-' + Date.now(),
@@ -411,6 +415,7 @@ createApp({
       gateway_code: 'GW-NORTH-01',
       version_tag: 'mesh-burst-v3',
       payload_text: '第一片载荷',
+      span_skew: 0,
     });
 
     async function doLogin() {
@@ -456,6 +461,11 @@ createApp({
 
     async function refreshCold() {
       coldData.value = await api('/api/cold/list');
+      try {
+        coldDrafts.value = (await api('/api/cold/drafts')).items;
+      } catch (e) {
+        coldDrafts.value = [];
+      }
     }
 
     async function refreshAir() {
@@ -526,20 +536,62 @@ createApp({
       buf.set(seqBytes, 0);
       buf.set(raw, seqBytes.length);
       const hash = await crypto.subtle.digest('SHA-256', buf);
-      burstForm.value.checksum_hex = Array.from(new Uint8Array(hash))
+      let checksum = Array.from(new Uint8Array(hash))
         .map((b) => b.toString(16).padStart(2, '0')).join('');
       const body = { ...burstForm.value };
       delete body.payload_text;
+      // Deliberate misalignment: hash the seq+payload span plus N trailing zeros
+      // and declare the coverage span one byte past the payload boundary.
+      const skew = Number(burstForm.value.span_skew || 0);
+      if (skew > 0) {
+        const skewed = new Uint8Array(buf.length + skew);
+        skewed.set(buf, 0);
+        const h2 = await crypto.subtle.digest('SHA-256', skewed);
+        checksum = Array.from(new Uint8Array(h2))
+          .map((b) => b.toString(16).padStart(2, '0')).join('');
+        body.checksum_span_start = 0;
+        body.checksum_span_len = raw.length + skew;
+      } else if (burstForm.value.span_skew === 'short') {
+        const short = Math.min(1, raw.length);
+        const cut = new Uint8Array(buf.length - short);
+        cut.set(buf.slice(0, buf.length - short), 0);
+        const h3 = await crypto.subtle.digest('SHA-256', cut);
+        checksum = Array.from(new Uint8Array(h3))
+          .map((b) => b.toString(16).padStart(2, '0')).join('');
+        body.checksum_span_start = 0;
+        body.checksum_span_len = Math.max(1, raw.length - short);
+      }
+      burstForm.value.checksum_hex = checksum;
       loading.value = true;
       try {
         const res = await api('/api/burst/ingest', { method: 'POST', body: JSON.stringify(body) });
-        burstForm.value.seq_no += 1;
+        if (res.status === 'rejected_misaligned') {
+          error.value = '拒写（校验覆盖错位）：' + (res.reason || '') + ' ' + (res.message || '');
+        } else {
+          burstForm.value.seq_no += 1;
+        }
         if (res.promoted) await refreshFormal();
         await refreshBurst();
       } catch (e) {
         error.value = e.message;
       } finally {
         loading.value = false;
+      }
+    }
+
+    async function runCut08(policy) {
+      error.value = '';
+      cut08Busy.value = true;
+      try {
+        cut08Result.value = await api('/api/cuts/cut08', {
+          method: 'POST',
+          body: JSON.stringify({ policy, session_key: cut08Session.value }),
+        });
+        await refreshAll();
+      } catch (e) {
+        error.value = e.message;
+      } finally {
+        cut08Busy.value = false;
       }
     }
 
@@ -564,9 +616,10 @@ createApp({
 
     return {
       token, page, operator, error, loading, loginForm, gateways,
-      recentFrags, openSessions, bitmapBoard, formalList, coldData, airRows,
+      recentFrags, openSessions, bitmapBoard, formalList, coldData, coldDrafts, airRows,
       previewKey, previewData, burstForm, navItems,
-      doLogin, logout, submitBurst, refreshAll, loadPreview, PAGE_META,
+      cut08Result, cut08Session, cut08Busy,
+      doLogin, logout, submitBurst, refreshAll, loadPreview, runCut08, PAGE_META,
       previewAssembledText, bitmapLabel, missingLabel,
       fmtLatency_0, fmtLatency_1, fmtLatency_2,
     };
@@ -620,7 +673,15 @@ createApp({
             </div>
             <label>载荷明文</label>
             <textarea v-model="burstForm.payload_text" rows="3"></textarea>
+            <label>校验覆盖模拟</label>
+            <select v-model="burstForm.span_skew">
+              <option value="0">对齐（覆盖到载荷边界）</option>
+              <option value="1">错位：多盖 1 字节</option>
+              <option value="2">错位：多盖 2 字节</option>
+              <option value="short">错位：少盖 1 字节</option>
+            </select>
             <button class="primary" :disabled="loading" @click="submitBurst">投喂本片</button>
+            <p class="sub" style="margin-top:8px">错位覆盖的分片会被拒写，正式报文册零增。</p>
           </div>
           <div class="card">
             <h2>最近入站片</h2>
@@ -648,6 +709,13 @@ createApp({
               <p>位图齐套： <span :class="['tag', (previewData.bitmap && previewData.bitmap.is_complete) ? 'ok' : 'warn']">
                 {{ bitmapLabel(previewData.bitmap) }}
               </span></p>
+              <p v-if="previewData.consistency">校验覆盖：
+                <span :class="['tag', previewData.consistency.coverage_face ? 'ok' : 'bad']">
+                  {{ previewData.consistency.coverage_face ? '对齐通过' : '校验覆盖错位' }}
+                </span>
+                <span class="sub"> · 拒写 {{ previewData.consistency.misaligned_rejections }} 片</span>
+                <span v-if="!previewData.consistency.preview_face" class="tag bad">预览假绿</span>
+              </p>
               <div class="bitmap-bar">{{ (previewData.bitmap && previewData.bitmap.mask_hex) || '—' }}</div>
               <div class="preview-box">{{ previewAssembledText(previewData) }}</div>
             </div>
@@ -688,7 +756,20 @@ createApp({
 
         <section v-if="page === 'cold' && token" class="card">
           <h2>残片冷库</h2>
-          <p>存量 {{ coldData.summary.total }} 片</p>
+          <p>存量 {{ coldData.summary.total }} 片 · 错位草稿 {{ coldDrafts.length }} 片</p>
+          <h3>错位隔离草稿（纠正确认前不入正式）</h3>
+          <table class="data">
+            <thead><tr><th>会话</th><th>序</th><th>原因</th><th>状态</th></tr></thead>
+            <tbody>
+              <tr v-for="d in coldDrafts" :key="'d'+d.id">
+                <td>{{ d.session_key }}</td><td>{{ d.seq_no }}</td>
+                <td class="mono">{{ d.reason }}</td>
+                <td><span :class="['tag', d.correction_state === 'corrected' ? 'ok' : 'warn']">
+                  {{ d.correction_state === 'corrected' ? '已纠正' : '隔离草稿' }}</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <h3 style="margin-top:16px">冷库残片</h3>
           <table class="data">
             <thead><tr><th>会话</th><th>序</th><th>网关</th><th>原因</th></tr></thead>
             <tbody>
@@ -698,6 +779,43 @@ createApp({
               </tr>
             </tbody>
           </table>
+          <h3 style="margin-top:24px">cut08 · 校验和覆盖错位禁入册</h3>
+          <p class="sub">当班选定：甲路径（错位即拒写，正式报文零增）。</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <input v-model="cut08Session" style="max-width:260px" />
+            <button class="primary" :disabled="cut08Busy" @click="runCut08('jia')">演练甲路径</button>
+            <button :disabled="cut08Busy" @click="runCut08('yi')">演练乙路径</button>
+          </div>
+          <div v-if="cut08Result && cut08Result.exercise" style="margin-top:12px">
+            <p>路径：<b>{{ cut08Result.exercise.path }}</b> · 结局：
+              <span :class="['tag', cut08Result.exercise.faces && cut08Result.exercise.faces.consistent ? 'ok' : 'bad']">
+                {{ cut08Result.exercise.faces && cut08Result.exercise.faces.consistent ? '各面同源一致' : '存在假绿' }}
+              </span>
+            </p>
+            <p v-if="cut08Result.exercise.path === 'jia'">
+              拒写理由：<span class="mono">{{ cut08Result.exercise.reason }}</span><br/>
+              正式报文：{{ cut08Result.exercise.formal_before }} → {{ cut08Result.exercise.formal_after }}
+              （Δ {{ cut08Result.exercise.formal_delta }}）
+            </p>
+            <p v-else>
+              草稿状态：{{ cut08Result.exercise.draft_state }} · 草稿时正式报文 {{ cut08Result.exercise.formal_at_draft }}<br/>
+              纠正确认后正式报文：{{ cut08Result.exercise.formal_after }}（Δ {{ cut08Result.exercise.formal_delta }}）·
+              直接晋升被阻：{{ cut08Result.exercise.direct_promotion_blocked ? '是' : '否' }}
+            </p>
+            <p v-if="cut08Result.exercise.faces" class="sub">
+              校验覆盖面 {{ cut08Result.exercise.faces.coverage_face ? '绿' : '红' }} ·
+              入册条数面 {{ cut08Result.exercise.faces.registry_face ? '绿' : '红' }} ·
+              预览通过面 {{ cut08Result.exercise.faces.preview_face ? '绿' : '红' }}
+            </p>
+            <p v-if="cut08Result.exercise.reject_latency" class="sub">
+              错位压测：{{ cut08Result.exercise.reject_latency.samples }} 样本 ·
+              p95 {{ cut08Result.exercise.reject_latency.latency_ms.p95 }} ms
+              （预算 {{ cut08Result.exercise.reject_latency.budget_ms }} ms）·
+              <span :class="['tag', cut08Result.exercise.reject_latency.within_budget && cut08Result.exercise.reject_latency.no_crash ? 'ok' : 'bad']">
+                {{ cut08Result.exercise.reject_latency.within_budget && cut08Result.exercise.reject_latency.no_crash ? '达标' : '超预算/崩' }}
+              </span>
+            </p>
+          </div>
         </section>
 
         <section v-if="page === 'airperf' && token" class="card">

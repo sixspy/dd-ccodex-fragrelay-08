@@ -70,6 +70,10 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         received_at TEXT NOT NULL DEFAULT (datetime('now')),
         source_gateway_id INTEGER NOT NULL REFERENCES mesh_gateways(id),
         duplicate_of INTEGER,
+        checksum_span_start INTEGER NOT NULL DEFAULT 0,
+        checksum_span_len INTEGER,
+        checksum_verified INTEGER NOT NULL DEFAULT 1,
+        coverage_aligned INTEGER NOT NULL DEFAULT 1,
         UNIQUE(session_id, seq_no)
     );
     """,
@@ -92,6 +96,9 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         preview_bytes INTEGER NOT NULL DEFAULT 0,
         is_complete INTEGER NOT NULL DEFAULT 0,
         last_seq INTEGER,
+        checksum_all_ok INTEGER NOT NULL DEFAULT 1,
+        coverage_aligned INTEGER NOT NULL DEFAULT 1,
+        invalid_fragments INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     """,
@@ -118,7 +125,11 @@ _SCHEMA_STATEMENTS: tuple[str, ...] = (
         reason TEXT NOT NULL,
         stored_at TEXT NOT NULL DEFAULT (datetime('now')),
         gateway_code TEXT NOT NULL,
-        expires_at TEXT
+        expires_at TEXT,
+        is_draft INTEGER NOT NULL DEFAULT 0,
+        correction_state TEXT NOT NULL DEFAULT 'none',
+        corrected_at TEXT,
+        linked_formal_id INTEGER
     );
     """,
     """
@@ -178,11 +189,47 @@ def db_path() -> Path:
 
 
 def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(str(db_path()), check_same_thread=False)
+    conn = sqlite3.connect(str(db_path()), check_same_thread=False, timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA journal_mode = WAL")
+    # journal_mode is a database-wide persistent setting; setting it on every
+    # connection forces a lock round-trip under contention.  init_schema sets it
+    # once instead (see _ensure_wal).
+    # synchronous=NORMAL keeps WAL crash-safe (no corruption) while avoiding the
+    # per-commit fsync serialization that would blow the reject-latency budget
+    # under concurrent misaligned-fragment pressure.
+    conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute("PRAGMA busy_timeout = 10000")
     return conn
+
+
+def _ensure_wal(conn: sqlite3.Connection) -> None:
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+    except sqlite3.OperationalError:
+        pass
+
+
+def _migrate_schema(conn: sqlite3.Connection) -> None:
+    """Add cut08 columns to databases created before checksum-span tracking."""
+    upgrades = (
+        ("fragment_ingress", "checksum_span_start", "INTEGER NOT NULL DEFAULT 0"),
+        ("fragment_ingress", "checksum_span_len", "INTEGER"),
+        ("fragment_ingress", "checksum_verified", "INTEGER NOT NULL DEFAULT 1"),
+        ("fragment_ingress", "coverage_aligned", "INTEGER NOT NULL DEFAULT 1"),
+        ("reassembly_preview", "checksum_all_ok", "INTEGER NOT NULL DEFAULT 1"),
+        ("reassembly_preview", "coverage_aligned", "INTEGER NOT NULL DEFAULT 1"),
+        ("reassembly_preview", "invalid_fragments", "INTEGER NOT NULL DEFAULT 0"),
+        ("cold_fragments", "is_draft", "INTEGER NOT NULL DEFAULT 0"),
+        ("cold_fragments", "correction_state", "TEXT NOT NULL DEFAULT 'none'"),
+        ("cold_fragments", "corrected_at", "TEXT"),
+        ("cold_fragments", "linked_formal_id", "INTEGER"),
+    )
+    for table, column, decl in upgrades:
+        existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if column in existing:
+            continue
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
 
 
 def init_schema(conn: sqlite3.Connection | None = None) -> None:
@@ -192,7 +239,9 @@ def init_schema(conn: sqlite3.Connection | None = None) -> None:
     try:
         for stmt in _SCHEMA_STATEMENTS:
             conn.executescript(stmt)
+        _migrate_schema(conn)
         if owns:
+            _ensure_wal(conn)
             conn.commit()
     finally:
         if owns:
@@ -203,6 +252,22 @@ def init_schema(conn: sqlite3.Connection | None = None) -> None:
 def transaction() -> Generator[sqlite3.Connection, None, None]:
     conn = connect()
     try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@contextmanager
+def immediate_transaction() -> Generator[sqlite3.Connection, None, None]:
+    """Write-serialized transaction: BEGIN IMMEDIATE prevents double-promotion races."""
+    conn = connect()
+    conn.isolation_level = None
+    try:
+        conn.execute("BEGIN IMMEDIATE")
         yield conn
         conn.commit()
     except Exception:

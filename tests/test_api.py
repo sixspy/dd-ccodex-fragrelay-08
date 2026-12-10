@@ -45,6 +45,28 @@ def test_cut_pending(client):
     assert res.json()["status"] == "pending"
 
 
+def test_cut08_active_exercise(client):
+    token = _login(client)
+    res = client.post(
+        "/api/cuts/cut08",
+        json={"policy": "jia", "session_key": "API-CUT08"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "active"
+    ex = body["exercise"]
+    assert ex["formal_delta"] == 0
+    assert ex["faces"]["consistent"] is True
+    assert ex["reject_latency"]["no_crash"] is True
+
+
+def test_cut_other_still_pending(client):
+    token = _login(client)
+    res = client.post("/api/cuts/cut07", json={}, headers={"Authorization": f"Bearer {token}"})
+    assert res.json()["status"] == "pending"
+
+
 def test_console_snapshot(client):
     token = _login(client)
     res = client.get("/api/console/snapshot", headers={"Authorization": f"Bearer {token}"})

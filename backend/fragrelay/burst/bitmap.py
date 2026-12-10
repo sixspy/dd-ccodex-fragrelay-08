@@ -51,7 +51,14 @@ def ensure_bitmap(conn: sqlite3.Connection, session_id: int, total: int) -> None
     )
 
 
-def mark_received(conn: sqlite3.Connection, session_id: int, seq_no: int, total: int) -> None:
+def mark_received(
+    conn: sqlite3.Connection,
+    session_id: int,
+    seq_no: int,
+    total: int,
+    coverage_aligned: bool = True,
+) -> None:
+    """Set a bit for a verified payload. Misaligned checksum spans are excluded."""
     ensure_bitmap(conn, session_id, total)
     row = db.fetch_one(conn, "SELECT * FROM completeness_bitmaps WHERE session_id=?", (session_id,))
     if not row:
@@ -59,6 +66,8 @@ def mark_received(conn: sqlite3.Connection, session_id: int, seq_no: int, total:
     mask = bytearray(row["received_mask"])
     if seq_no >= total:
         raise ValueError("序号超出总片数")
+    if not coverage_aligned:
+        raise ValueError("校验覆盖错位分片不得置位")
     _set_bit(mask, seq_no)
     received = _count_bits(bytes(mask), total)
     complete_flag = 1 if _is_complete(bytes(mask), total) else 0

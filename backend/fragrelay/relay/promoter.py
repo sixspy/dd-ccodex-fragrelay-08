@@ -7,7 +7,7 @@ import sqlite3
 from typing import Any
 
 from backend.fragrelay import db
-from backend.fragrelay.burst import bitmap, fragment
+from backend.fragrelay.burst import bitmap, checksum_span
 from backend.fragrelay.airperf import sampler as air_sampler
 
 
@@ -20,6 +20,12 @@ def try_promote_session(conn: sqlite3.Connection, session_id: int) -> dict[str, 
         return None
     snap = bitmap.snapshot(conn, session_id)
     if not snap["is_complete"]:
+        return None
+    consistency = checksum_span.session_consistency(conn, session_id)
+    if not consistency["consistent"]:
+        db.journal_event(
+            conn, session_id, "promotion_blocked_misaligned", {"consistency": consistency}
+        )
         return None
     existing = db.fetch_one(conn, "SELECT id FROM formal_messages WHERE message_uid=?", (sess["message_uid"],))
     if existing:

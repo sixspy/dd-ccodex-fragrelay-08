@@ -9,7 +9,7 @@
 | 5 | 总片数小于已收 | `cut05_total_lt_received.py` |
 | 6 | 突发窗超时残片 | `cut06_burst_window_timeout.py` |
 | 7 | 会话错绑网关 | `cut07_session_wrong_gateway.py` |
-| 8 | 校验和覆盖错位 | `cut08_checksum_misaligned.py` |
+| 8 | 校验和覆盖错位禁入册（已实装：甲/乙双路径） | `cut08_checksum_misaligned.py` |
 | 9 | 分片载荷过长 | `cut09_oversize_payload.py` |
 | 10 | 版本未登记 | `cut10_version_unregistered.py` |
 | 11 | 乱序超窗 | `cut11_reorder_beyond_window.py` |
@@ -19,3 +19,8 @@
 | 15 | 残片冷库混读假绿 | `cut15_cold_mixed_read_green.py` |
 
 默认 `POST /api/cuts/cutNN` 返回 `status: pending`，不写正式报文册。
+
+例外：`POST /api/cuts/cut08` 已实装，返回 `status: active` 并在**当前库**上执行
+一次可审计演练（`exercise` 块含正式报文前后条数、三面同源一致结果、错位压测时延）。
+请求体可选 `{"policy": "jia"|"yi", "session_key": "..."}`；当班选定为甲路径
+（错位即拒写、正式报文零增），乙路径保留演示但不改当班口径。
